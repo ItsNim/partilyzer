@@ -1,0 +1,18 @@
+idf_component_register(
+    SRCS
+        "main.cpp"
+        "drivers/wifi_manager.cpp"
+        "drivers/pms5003.cpp"
+        "drivers/i2c_bus.cpp"
+        "drivers/ens160.cpp"
+        "drivers/scd40.cpp"
+        "drivers/aht_sensor.cpp"
+        "drivers/sensor_manager.cpp"
+        "aqi.cpp"
+        "device_id.cpp"
+        "device_version.cpp"
+        "mqtt_publisher.cpp"
+    INCLUDE_DIRS
+        "."
+        "drivers"
+)

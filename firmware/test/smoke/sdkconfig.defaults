@@ -1,0 +1,5 @@
+# Smoke-test build — Linux host target.
+# Wi-Fi credentials are unused (WifiManager is mocked) but the linker is
+# happy with any non-empty defaults here.
+CONFIG_WIFI_SSID="smoke"
+CONFIG_WIFI_PASSWORD="smoke"

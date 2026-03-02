@@ -1,0 +1,294 @@
+// main.c
+#include <stdio.h>
+#include <stdlib.h>
+#include <inttypes.h>
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "esp_log.h"
+#include "esp_err.h"
+#include "esp_spiffs.h"
+
+#include "st7789.h"
+#include "fontx.h"
+
+#include "i2chelper.h"         // ENS160 / SCD40 helpers live here in your project
+#include "pms5003_helper.h"    // PMS5003(S) + AQI helpers
+
+#define TAG "APP"
+
+// Provided elsewhere in your project
+esp_err_t wifi_connect_start(const char *ssid_opt, const char *pass_opt, TickType_t wait_ticks);
+
+// ================= BMP helpers (optional; safe to leave in) =================
+static void display_bmp_slowly(TFT_t *dev, const char *filename) {
+    FILE *f = fopen(filename, "r");
+    if (f == NULL) {
+        ESP_LOGE(TAG, "Failed to open file %s", filename);
+        return;
+    }
+    uint8_t header[54];
+    fread(header, sizeof(uint8_t), 54, f);
+    uint32_t dataOffset = *(uint32_t*)&header[10];
+    uint32_t width      = *(uint32_t*)&header[18];
+    uint32_t height     = *(uint32_t*)&header[22];
+
+    ESP_LOGI(TAG, "Drawing BMP %"PRIu32"x%"PRIu32" pixel by pixel...", width, height);
+    fseek(f, dataOffset, SEEK_SET);
+
+    int padding = (4 - (width * 3) % 4) % 4;
+    uint8_t bgr[3];
+
+    for (int y = (int)height - 1; y >= 0; y--) {
+        for (int x = 0; x < (int)width; x++) {
+            fread(bgr, 3, 1, f);
+            uint8_t b = bgr[0], g = bgr[1], r = bgr[2];
+            uint16_t c565 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+            lcdDrawPixel(dev, x, y, c565);
+        }
+        fseek(f, padding, SEEK_CUR);
+    }
+    fclose(f);
+    ESP_LOGI(TAG, "Finished drawing pixel by pixel.");
+}
+
+static void display_bmp_fast(TFT_t *dev, const char *filename) {
+    FILE *f = fopen(filename, "r");
+    if (f == NULL) return;
+    uint8_t header[54];
+    fread(header, sizeof(uint8_t), 54, f);
+    uint32_t dataOffset = *(uint32_t*)&header[10];
+    uint32_t width      = *(uint32_t*)&header[18];
+    uint32_t height     = *(uint32_t*)&header[22];
+    uint32_t rowSize    = (width * 3 + 3) & ~3;
+
+    uint8_t  *bgr_buf   = malloc(rowSize);
+    uint16_t *rgb_buf   = malloc(width * sizeof(uint16_t));
+    if (!bgr_buf || !rgb_buf) { fclose(f); free(bgr_buf); free(rgb_buf); return; }
+
+    for (int y = (int)height - 1; y >= 0; y--) {
+        fseek(f, dataOffset + y * rowSize, SEEK_SET);
+        fread(bgr_buf, sizeof(uint8_t), rowSize, f);
+        for (int x = 0; x < (int)width; x++) {
+            uint8_t b = bgr_buf[x * 3 + 0];
+            uint8_t g = bgr_buf[x * 3 + 1];
+            uint8_t r = bgr_buf[x * 3 + 2];
+            uint16_t c565 = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+            rgb_buf[width - 1 - x] = c565;  // mirror horizontally
+        }
+        lcdDrawMultiPixels(dev, 0, y, width, rgb_buf);
+        vTaskDelay(1 / portTICK_PERIOD_MS);
+    }
+    free(bgr_buf);
+    free(rgb_buf);
+    fclose(f);
+}
+
+// ================= SPIFFS =================
+static void init_spiffs(void) {
+    esp_vfs_spiffs_conf_t conf = {
+        .base_path = "/spiffs",
+        .partition_label = "storage1",  // must match partitions.csv
+        .max_files = 8,
+        .format_if_mount_failed = true
+    };
+    ESP_ERROR_CHECK(esp_vfs_spiffs_register(&conf));
+}
+
+// ================= Text drawing =================
+#define FONT_W 8
+#define FONT_H 16
+static void draw_line(TFT_t *dev, FontxFile *fx, int x, int baseline_y,
+                      const char *s, uint16_t fg, uint16_t bg)
+{
+    int y_top = baseline_y - (FONT_H - 1);
+    if (y_top < 0) y_top = 0;
+    // If you want to clear the band before drawing, uncomment:
+    // lcdDrawFillRect(dev, 0, y_top, CONFIG_WIDTH - 1, y_top + FONT_H - 1, bg);
+    lcdDrawString(dev, fx, x, baseline_y, (uint8_t*)s, fg);
+}
+
+// ================= Application =================
+void app_main(void)
+{
+    vTaskDelay(pdMS_TO_TICKS(1000));  // small boot settle
+    init_spiffs();
+
+    // --- Display init ---
+    TFT_t dev;
+    FontxFile fx[2];
+    ESP_LOGI(TAG, "ST7789 Hello World with Fontx");
+    spi_clock_speed(10000000);
+
+    spi_master_init(&dev,
+                    CONFIG_MOSI_GPIO,
+                    CONFIG_SCLK_GPIO,
+                    CONFIG_CS_GPIO,
+                    CONFIG_DC_GPIO,
+                    CONFIG_RESET_GPIO,
+                    CONFIG_BL_GPIO);
+    ESP_LOGI(TAG, "Screen Init: %d x %d", CONFIG_WIDTH, CONFIG_HEIGHT);
+    lcdInit(&dev, CONFIG_WIDTH, CONFIG_HEIGHT, 0, 0);
+    lcdInversionOff(&dev);
+    lcdSetFontDirection(&dev, 0);
+    lcdSetFontFill(&dev, true);
+    lcdFillScreen(&dev, BLACK);
+    lcdDrawFillRect(&dev, -1000, -1000, 1000, 1000, BLACK);
+
+    InitFontx(fx, "/spiffs/ILGH16XB.FNT", "");
+
+    // --- I2C / sensors ---
+    ESP_ERROR_CHECK(i2c_helper_init());
+    ESP_ERROR_CHECK(ens160_init_sensor());
+    ESP_ERROR_CHECK(scd40_init());
+    ESP_ERROR_CHECK(pms5003_init());
+
+    // --- Wi-Fi (optional; used for time/NTP etc.) ---
+    ESP_ERROR_CHECK(wifi_connect_start(NULL, NULL, pdMS_TO_TICKS(20000)));
+
+    static const char *validity_strs[4] = {"normal","warm-up","initial","invalid"};
+
+    int last_ens[ENS160_VALS_COUNT] = {-1,-1,-1,-1};
+    int last_scd[SCD40_VALS_COUNT]  = {-1,-1,-1};
+    TickType_t next_scd = 0;
+
+    vTaskDelay(pdMS_TO_TICKS(1200));  // align with sensor cadence
+
+    while (1) {
+        TickType_t now = xTaskGetTickCount();
+
+        // ----- ENS160 -----
+        {
+            int vals[ENS160_VALS_COUNT] = {0};
+            uint8_t line[48];
+
+            if (ens160_read_values(vals) == ESP_OK) {
+                if (vals[ENS160_VAL_AQI] != last_ens[ENS160_VAL_AQI]) {
+                    snprintf((char*)line, sizeof(line), "AQI: %d     ", vals[ENS160_VAL_AQI]);
+                    draw_line(&dev, fx, 0, 16, (char*)line, WHITE, BLACK);
+                    last_ens[ENS160_VAL_AQI] = vals[ENS160_VAL_AQI];
+                }
+                if (vals[ENS160_VAL_TVOC_PPB] != last_ens[ENS160_VAL_TVOC_PPB]) {
+                    snprintf((char*)line, sizeof(line), "TVOC: %d ppb     ", vals[ENS160_VAL_TVOC_PPB]);
+                    draw_line(&dev, fx, 0, 32, (char*)line, WHITE, BLACK);
+                    last_ens[ENS160_VAL_TVOC_PPB] = vals[ENS160_VAL_TVOC_PPB];
+                }
+                if (vals[ENS160_VAL_ECO2_PPM] != last_ens[ENS160_VAL_ECO2_PPM]) {
+                    snprintf((char*)line, sizeof(line), "eCO2: %d ppm     ", vals[ENS160_VAL_ECO2_PPM]);
+                    draw_line(&dev, fx, 0, 48, (char*)line, WHITE, BLACK);
+                    last_ens[ENS160_VAL_ECO2_PPM] = vals[ENS160_VAL_ECO2_PPM];
+                }
+                if (vals[ENS160_VAL_VALIDITY] != last_ens[ENS160_VAL_VALIDITY]) {
+                    snprintf((char*)line, sizeof(line), "Status: %s     ",
+                             validity_strs[vals[ENS160_VAL_VALIDITY] & 3]);
+                    draw_line(&dev, fx, 0, 64, (char*)line, WHITE, BLACK);
+                    last_ens[ENS160_VAL_VALIDITY] = vals[ENS160_VAL_VALIDITY];
+                }
+            } else {
+                draw_line(&dev, fx, 0, 16, "ENS160 read err     ", WHITE, BLACK);
+            }
+        }
+
+        // ----- SCD40 (~5.1 s cadence) -----
+        if ((int32_t)(now - next_scd) >= 0) {
+            int s[SCD40_VALS_COUNT] = {0};
+            char sbuf[48];
+
+            if (scd40_read_values(s) == ESP_OK) {
+                if (s[SCD40_VAL_CO2_PPM] != last_scd[SCD40_VAL_CO2_PPM]) {
+                    snprintf(sbuf, sizeof(sbuf), "CO2: %d ppm     ", s[SCD40_VAL_CO2_PPM]);
+                    draw_line(&dev, fx, 0, 96, sbuf, WHITE, BLACK);
+                    last_scd[SCD40_VAL_CO2_PPM] = s[SCD40_VAL_CO2_PPM];
+                }
+                if (s[SCD40_VAL_TEMP_C_X100] != last_scd[SCD40_VAL_TEMP_C_X100]) {
+                    int t = s[SCD40_VAL_TEMP_C_X100];
+                    snprintf(sbuf, sizeof(sbuf), "T: %d.%02d C     ", t/100, abs(t)%100);
+                    draw_line(&dev, fx, 0, 112, sbuf, WHITE, BLACK);
+                    last_scd[SCD40_VAL_TEMP_C_X100] = s[SCD40_VAL_TEMP_C_X100];
+                }
+                if (s[SCD40_VAL_RH_X100] != last_scd[SCD40_VAL_RH_X100]) {
+                    int rh = s[SCD40_VAL_RH_X100];
+                    snprintf(sbuf, sizeof(sbuf), "RH: %d.%02d %%     ", rh/100, rh%100);
+                    draw_line(&dev, fx, 0, 128, sbuf, WHITE, BLACK);
+                    last_scd[SCD40_VAL_RH_X100] = s[SCD40_VAL_RH_X100];
+                }
+            } else {
+                draw_line(&dev, fx, 0, 96, "SCD40 read err     ", WHITE, BLACK);
+            }
+            next_scd = now + pdMS_TO_TICKS(5100);
+        }
+
+        // ----- PMS5003(S) with HCHO + US AQI -----
+        {
+            int pm1 = 0, pm25 = 0, pm10 = 0;
+            uint16_t hcho_ugm3 = 0;
+            bool have_hcho = false;
+
+            if (pms5003_read_pm_hcho(&pm1, &pm25, &pm10,
+                                     &hcho_ugm3, &have_hcho,
+                                     pdMS_TO_TICKS(3000)) == ESP_OK)
+            {
+                char buf[64];
+
+                // Show PMs
+                snprintf(buf, sizeof(buf), "PM1: %d ug/m3     ",  pm1);
+                draw_line(&dev, fx, 0, 160, buf, WHITE, BLACK);
+                snprintf(buf, sizeof(buf), "PM2.5: %d ug/m3   ", pm25);
+                draw_line(&dev, fx, 0, 176, buf, WHITE, BLACK);
+                snprintf(buf, sizeof(buf), "PM10: %d ug/m3    ", pm10);
+                draw_line(&dev, fx, 0, 192, buf, WHITE, BLACK);
+
+                // AQI (US) — take max of PM2.5 / PM10 (dominant pollutant)
+                int aqi25 = aqi_us_from_pm25((float)pm25);
+                int aqi10 = aqi_us_from_pm10((float)pm10);
+                int aqi   = (aqi25 > aqi10) ? aqi25 : aqi10;
+                const char *cat = aqi_us_category(aqi);
+                const char *dom = (aqi25 >= aqi10) ? "PM2.5" : "PM10";
+
+                snprintf(buf, sizeof(buf), "AQI(US): %d [%s] (%s)  ", aqi, cat, dom);
+                draw_line(&dev, fx, 0, 208, buf, WHITE, BLACK);
+
+                // HCHO line
+                if (have_hcho) {
+                    float hcho_mg_m3 = hcho_ugm3 / 1000.0f;
+                    snprintf(buf, sizeof(buf), "HCHO: %u ug/m3 (%.3f mg/m3)  ",
+                             hcho_ugm3, hcho_mg_m3);
+                } else {
+                    snprintf(buf, sizeof(buf), "HCHO: N/A                     ");
+                }
+                draw_line(&dev, fx, 0, 224, buf, WHITE, BLACK);
+
+                // Logs (concise)
+                if (have_hcho) {
+                    ESP_LOGI("PMS5003", "US AQI=%d (%s, dom=%s)  PM2.5=%d->%d  PM10=%d->%d  HCHO=%u ug/m3",
+                             aqi, cat, dom, pm25, aqi25, pm10, aqi10, hcho_ugm3);
+                } else {
+                    ESP_LOGI("PMS5003", "US AQI=%d (%s, dom=%s)  PM2.5=%d->%d  PM10=%d->%d  HCHO=N/A",
+                             aqi, cat, dom, pm25, aqi25, pm10, aqi10);
+                }
+
+                // (Optional) also log cumulative counts per liter for diagnostics
+                int v[PMS5003_VALS_COUNT];
+                if (pms5003_read_values(v, pdMS_TO_TICKS(200)) == ESP_OK) {
+                    ESP_LOGI("PMS5003", "PM (atm) 1.0=%d 2.5=%d 10=%d ug/m3 | CF1 %d/%d/%d | "
+                                        "Cnts >=0.3:%d >=0.5:%d >=1.0:%d >=2.5:%d >=5.0:%d >=10:%d",
+                             v[PMS5003_PM1_ATM], v[PMS5003_PM25_ATM], v[PMS5003_PM10_ATM],
+                             v[PMS5003_PM1_CF1], v[PMS5003_PM25_CF1], v[PMS5003_PM10_CF1],
+                             v[PMS5003_PCNT_0_3UM], v[PMS5003_PCNT_0_5UM], v[PMS5003_PCNT_1_0UM],
+                             v[PMS5003_PCNT_2_5UM], v[PMS5003_PCNT_5_0UM], v[PMS5003_PCNT_10_UM]);
+
+                    // Per liter (×10)
+                    ESP_LOGI("PMS5003", "Counts/L  \u22650.3=%d  \u22650.5=%d  \u22651.0=%d  \u22652.5=%d  \u22655.0=%d  \u226510=%d",
+                             v[PMS5003_PCNT_0_3UM]*10, v[PMS5003_PCNT_0_5UM]*10, v[PMS5003_PCNT_1_0UM]*10,
+                             v[PMS5003_PCNT_2_5UM]*10, v[PMS5003_PCNT_5_0UM]*10, v[PMS5003_PCNT_10_UM]*10);
+                }
+            } else {
+                draw_line(&dev, fx, 0, 144, "PMS read err     ", WHITE, BLACK);
+            }
+        }
+
+        // Pace the loop (ENS160 likes ~1–2 s cadence)
+        vTaskDelay(pdMS_TO_TICKS(1200));
+    }
+}

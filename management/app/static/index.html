@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sensor Management</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, sans-serif; background: #f4f6f8; color: #1a1a2e; }
+
+    /* ---- Header ---- */
+    header { background: #1a1a2e; color: #fff; padding: 0 2rem; display: flex; align-items: stretch; gap: 2rem; }
+    header h1 { font-size: 1.2rem; line-height: 1; padding: 1rem 0; align-self: center; }
+    nav { display: flex; gap: 0; margin-left: auto; }
+    nav button {
+      background: none; border: none; color: #aaa; cursor: pointer;
+      padding: .9rem 1.2rem; font-size: .9rem; border-bottom: 3px solid transparent;
+      transition: color .15s, border-color .15s;
+    }
+    nav button:hover  { color: #fff; }
+    nav button.active { color: #fff; border-bottom-color: #60a5fa; }
+    #status-bar { font-size: .75rem; color: #aaa; align-self: center; white-space: nowrap; }
+
+    /* ---- Main ---- */
+    main { padding: 1.5rem 2rem; max-width: 1300px; margin: 0 auto; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+
+    /* ---- Cards ---- */
+    .card { background: #fff; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,.1); padding: 1.5rem; margin-bottom: 1.5rem; }
+    h2 { font-size: .85rem; font-weight: 600; margin-bottom: 1rem; color: #888; text-transform: uppercase; letter-spacing: .06em; }
+
+    /* ---- Sensor reading cards ---- */
+    .reading-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 1.2rem; }
+    .reading-card { background: #fff; border-radius: 10px; box-shadow: 0 1px 4px rgba(0,0,0,.1); padding: 1.2rem 1.5rem; }
+    .reading-card-header { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 1rem; border-bottom: 1px solid #f0f0f0; padding-bottom: .75rem; }
+    .reading-card-title { font-weight: 700; font-size: 1rem; }
+    .reading-card-sub   { font-size: .78rem; color: #888; }
+    .reading-card-age   { font-size: .75rem; color: #aaa; }
+    .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem .75rem; }
+    .metric { }
+    .metric-label { font-size: .72rem; color: #888; text-transform: uppercase; letter-spacing: .04em; }
+    .metric-value { font-size: 1.4rem; font-weight: 700; line-height: 1.2; }
+    .metric-unit  { font-size: .75rem; color: #666; font-weight: 400; margin-left: .15rem; }
+    .metric.wide  { grid-column: span 2; }
+    .metric.na    { opacity: .3; }
+    .sep { grid-column: span 2; border: none; border-top: 1px solid #f0f0f0; margin: .4rem 0; }
+    .aqi-chip { display: inline-block; padding: .15rem .55rem; border-radius: 999px; font-size: .78rem; font-weight: 700; }
+    /* ENS160 proprietary AQI (1–5) */
+    .aqi-1 { background: #bbf7d0; color: #166534; }
+    .aqi-2 { background: #fef9c3; color: #854d0e; }
+    .aqi-3 { background: #fed7aa; color: #9a3412; }
+    .aqi-4 { background: #fecaca; color: #991b1b; }
+    .aqi-5 { background: #f5d0fe; color: #701a75; }
+    /* Generic quality scale (PM AQI, CO₂, etc.) */
+    .q-good        { background: #bbf7d0; color: #166534; }
+    .q-moderate    { background: #fef9c3; color: #854d0e; }
+    .q-usg         { background: #fed7aa; color: #9a3412; }
+    .q-unhealthy   { background: #fecaca; color: #991b1b; }
+    .q-vunhealthy  { background: #f5d0fe; color: #701a75; }
+    .q-hazardous   { background: #450a0a; color: #fca5a5; }
+    .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: .3rem; }
+    .dot.online  { background: #22c55e; }
+    .dot.offline { background: #ef4444; }
+
+    /* ---- Device table ---- */
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th { text-align: left; padding: .5rem .75rem; border-bottom: 2px solid #e2e8f0; color: #888; font-weight: 600; }
+    td { padding: .5rem .75rem; border-bottom: 1px solid #f0f0f0; vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    .uuid-cell { font-family: monospace; font-size: .8rem; white-space: nowrap; }
+    .btn { display: inline-block; padding: .35rem .8rem; border: none; border-radius: 4px; cursor: pointer; font-size: .85rem; }
+    .btn-sm  { background: #e2e8f0; color: #333; }
+    .btn-pri { background: #1a1a2e; color: #fff; }
+    .btn-sec { background: #6b7280; color: #fff; }
+    .btn:hover { opacity: .85; }
+
+    /* ---- Edit panel ---- */
+    #edit-panel { display: none; }
+    form label { display: block; margin-top: .75rem; font-size: .85rem; color: #555; }
+    form input, form select { width: 100%; padding: .4rem .6rem; border: 1px solid #d1d5db; border-radius: 4px; font-size: .9rem; margin-top: .2rem; }
+    .form-row { display: flex; gap: 1rem; }
+    .form-row > div { flex: 1; }
+    .actions { margin-top: 1rem; display: flex; gap: .5rem; }
+    details summary { cursor: pointer; color: #1a1a2e; font-weight: 600; font-size: .9rem; }
+    .defaults-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; margin-top: .75rem; }
+    .defaults-grid label { font-size: .85rem; color: #555; }
+    .defaults-grid input { width: 100%; padding: .3rem .5rem; border: 1px solid #d1d5db; border-radius: 4px; font-size: .9rem; }
+
+    .no-data { color: #aaa; font-size: .9rem; padding: 2rem 0; text-align: center; }
+    @keyframes flash-update {
+      0%   { box-shadow: 0 0 0 3px #fbbf24; }
+      100% { box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+    }
+    .flash-update { animation: flash-update .7s ease-out; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>Sensor Management</h1>
+  <nav>
+    <button id="tab-overview-btn" onclick="showTab('overview')">Overview</button>
+    <button id="tab-devices-btn"  onclick="showTab('devices')">Devices</button>
+  </nav>
+  <span id="status-bar">Loading…</span>
+</header>
+<main>
+
+  <!-- ===================== OVERVIEW TAB ===================== -->
+  <div id="tab-overview" class="tab">
+    <div id="reading-grid" class="reading-grid">
+      <p class="no-data">Waiting for sensor data…</p>
+    </div>
+  </div>
+
+  <!-- ===================== DEVICES TAB ===================== -->
+  <div id="tab-devices" class="tab">
+    <div class="card">
+      <h2>Devices</h2>
+      <table id="device-table">
+        <thead><tr>
+          <th>UUID</th><th>Location</th>
+          <th>Status</th><th>Last Seen</th><th>Firmware</th><th></th>
+        </tr></thead>
+        <tbody id="device-body"></tbody>
+      </table>
+    </div>
+
+    <div class="card" id="edit-panel">
+      <h2>Edit Device — <span id="edit-uuid-label"></span></h2>
+      <form id="edit-form">
+        <div class="form-row">
+          <div><label>Location<input id="f-location" type="text"></label></div>
+        </div>
+        <div class="form-row">
+          <div><label>Cadence (s)<input id="f-cadence" type="number" step="0.5" min="1"></label></div>
+          <div><label>Heartbeat interval (s)<input id="f-hb" type="number" min="5"></label></div>
+        </div>
+        <label style="margin-top:.75rem">Active sensors</label>
+        <div class="form-row" style="margin-top:.3rem">
+          <label><input id="f-ens160"  type="checkbox"> ENS160</label>
+          <label><input id="f-scd40"   type="checkbox"> SCD40</label>
+          <label><input id="f-aht"     type="checkbox"> AHT</label>
+          <label><input id="f-pms5003" type="checkbox"> PMS5003</label>
+        </div>
+        <label style="margin-top:.75rem">Sensor params</label>
+        <div class="form-row" style="margin-top:.3rem">
+          <div><label>SCD40 altitude (m)<input id="f-alt" type="number"></label></div>
+          <div><label>Temp offset (°C)<input id="f-toff" type="number" step="0.1"></label></div>
+          <div><label><input id="f-enscomp" type="checkbox"> ENS160 compensation</label></div>
+        </div>
+        <div class="actions">
+          <button class="btn btn-pri" type="submit">Save</button>
+          <button class="btn btn-sec" type="button" id="btn-push">Push Config</button>
+          <button class="btn btn-sm"  type="button" id="btn-cancel">Cancel</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="card">
+      <details>
+        <summary>Global Defaults</summary>
+        <div class="defaults-grid" id="defaults-grid"></div>
+        <div class="actions" style="margin-top:.75rem">
+          <button class="btn btn-pri" id="btn-save-defaults">Save Defaults</button>
+        </div>
+      </details>
+    </div>
+  </div>
+
+</main>
+
+<script>
+const API = '';
+let editUuid = null;
+let devices  = [];
+let readings = {};
+
+// ---- Tab switching ----
+function showTab(name) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+  document.getElementById(`tab-${name}`).classList.add('active');
+  document.getElementById(`tab-${name}-btn`).classList.add('active');
+  localStorage.setItem('activeTab', name);
+}
+
+// ---- Fetch helpers ----
+async function fetchAll() {
+  const [devRes, rdRes] = await Promise.all([
+    fetch(`${API}/devices`),
+    fetch(`${API}/readings`),
+  ]);
+  devices  = await devRes.json();
+  readings = await rdRes.json();
+  renderOverview();
+  renderDevices();
+  const now = new Date().toLocaleTimeString();
+  document.getElementById('status-bar').textContent =
+    `${devices.length} device(s) — ${now}`;
+}
+
+function fmtTime(ts) {
+  if (!ts) return '—';
+  return new Date(ts * 1000).toLocaleString([], {
+    year: 'numeric', month: 'numeric', day: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+}
+
+function ageStr(ts) {
+  if (!ts) return '';
+  const s = Math.round(Date.now() / 1000 - ts);
+  if (s < 60)  return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s/60)}m ago`;
+  return `${Math.round(s/3600)}h ago`;
+}
+
+// ---- Quality chip helpers ----
+
+// ENS160 AQI (1–5 proprietary scale)
+const ENS_LABELS = ['', 'Good', 'Fair', 'Moderate', 'Poor', 'Very Poor'];
+function ensAqiChip(val) {
+  if (val < 1 || val > 5) return `<span style="color:#aaa">—</span>`;
+  return `<span class="aqi-chip aqi-${val}">${ENS_LABELS[val]}</span>`;
+}
+
+// EPA PM2.5 AQI (0–500+)
+function pmAqiChip(val) {
+  if (val === null || val === undefined || val < 0) return `<span style="color:#aaa">—</span>`;
+  let cls, label;
+  if      (val <=  50) { cls = 'q-good';    label = 'Good'; }
+  else if (val <= 100) { cls = 'q-moderate'; label = 'Moderate'; }
+  else if (val <= 150) { cls = 'q-usg';      label = 'Unhealthy for SG'; }
+  else if (val <= 200) { cls = 'q-unhealthy';label = 'Unhealthy'; }
+  else if (val <= 300) { cls = 'q-vunhealthy';label = 'Very Unhealthy'; }
+  else                 { cls = 'q-hazardous'; label = 'Hazardous'; }
+  return `<span class="aqi-chip ${cls}">${label}</span>`;
+}
+
+// CO₂ ppm quality (SCD40 or ENS160 eCO₂)
+function co2Chip(ppm) {
+  if (ppm === null || ppm === undefined || ppm < 0) return `<span style="color:#aaa">—</span>`;
+  let cls, label;
+  if      (ppm <  1000) { cls = 'q-good';     label = 'Good'; }
+  else if (ppm <= 1500) { cls = 'q-moderate';  label = 'Moderate'; }
+  else if (ppm <= 2000) { cls = 'q-unhealthy'; label = 'Poor'; }
+  else                  { cls = 'q-vunhealthy';label = 'Very Poor'; }
+  return `<span class="aqi-chip ${cls}">${label}</span>`;
+}
+
+// ---- Metric helpers ----
+function mv(val, unit, decimals = 0, na = false) {
+  if (na || val === null || val === undefined || val === -1 || val === -999) {
+    return `<span style="color:#ccc">—</span>`;
+  }
+  const formatted = typeof val === 'number'
+    ? (decimals > 0 ? val.toFixed(decimals) : Math.round(val))
+    : val;
+  return `${formatted}<span class="metric-unit">${unit}</span>`;
+}
+
+// ---- Overview rendering ----
+function renderOverview() {
+  const grid = document.getElementById('reading-grid');
+
+  // Only show cards for known devices that have an active reading
+  const matched = devices.filter(d => d.location && readings[d.location]);
+
+  if (!matched.length) {
+    grid.innerHTML = '<p class="no-data">Waiting for sensor data…</p>';
+    return;
+  }
+
+  grid.innerHTML = matched.map(d => {
+    const loc = d.location;
+    const r   = readings[loc];
+    const ts  = r._ts;
+
+    const hasEns = r.aqi_ens !== undefined && r.aqi_ens !== -1;
+    const hasScd = r.co2_scd !== undefined && r.co2_scd !== -1;
+    const hasPms = r.pm25    !== undefined && r.pm25    !== -1;
+    const hasTemp= r.temp    !== undefined && r.temp    !== -999;
+    const src    = r.temp_src ?? '—';
+
+    return `
+    <div class="reading-card" data-loc="${loc}" data-uuid="${d.uuid}">
+      <div class="reading-card-header">
+        <div>
+          <div class="reading-card-title">
+            <span class="dot ${d.online ? 'online' : 'offline'}"></span>${loc}
+          </div>
+          <div class="reading-card-sub">${d.uuid}</div>
+        </div>
+        <div class="reading-card-age">${ageStr(ts)}</div>
+      </div>
+      <div class="metric-grid">
+
+        <!-- Temp / RH -->
+        <div class="metric ${hasTemp ? '' : 'na'}">
+          <div class="metric-label">Temperature (${src})</div>
+          <div class="metric-value">${mv(r.temp, '°C', 1)}</div>
+        </div>
+        <div class="metric ${hasTemp ? '' : 'na'}">
+          <div class="metric-label">Humidity</div>
+          <div class="metric-value">${mv(r.rh, '%', 1)}</div>
+        </div>
+
+        <hr class="sep">
+
+        <!-- CO₂ side by side: SCD40 first, eCO₂ second -->
+        <div class="metric ${hasScd ? '' : 'na'}">
+          <div class="metric-label">CO₂ (SCD40)</div>
+          <div class="metric-value">${mv(r.co2_scd, 'ppm')}</div>
+          <div style="margin-top:.2rem">${hasScd ? co2Chip(r.co2_scd) : ''}</div>
+        </div>
+        <div class="metric ${hasEns ? '' : 'na'}">
+          <div class="metric-label">eCO₂ (ENS160)</div>
+          <div class="metric-value">${mv(r.eco2, 'ppm')}</div>
+          <div style="margin-top:.2rem">${hasEns ? co2Chip(r.eco2) : ''}</div>
+        </div>
+
+        <hr class="sep">
+
+        <!-- ENS160 AQI / TVOC -->
+        <div class="metric ${hasEns ? '' : 'na'}">
+          <div class="metric-label">Air Quality (ENS160)</div>
+          <div class="metric-value" style="font-size:1rem;padding-top:.25rem">${ensAqiChip(r.aqi_ens)}</div>
+        </div>
+        <div class="metric ${hasEns ? '' : 'na'}">
+          <div class="metric-label">TVOC</div>
+          <div class="metric-value">${mv(r.tvoc, 'ppb')}</div>
+        </div>
+
+        <hr class="sep">
+
+        <!-- PMS5003 -->
+        <div class="metric wide ${hasPms ? '' : 'na'}">
+          <div class="metric-label">AQI — PM2.5/PM10</div>
+          <div style="display:flex;align-items:baseline;gap:.6rem">
+            <div class="metric-value" style="font-size:1.1rem">${mv(r.aqi_pms, '')}</div>
+            <div style="padding-top:.15rem">${hasPms ? pmAqiChip(r.aqi_pms) : ''}</div>
+          </div>
+        </div>
+        <div class="metric ${hasPms ? '' : 'na'}">
+          <div class="metric-label">PM2.5</div>
+          <div class="metric-value">${mv(r.pm25, 'μg/m³')}</div>
+        </div>
+        <div class="metric ${hasPms ? '' : 'na'}">
+          <div class="metric-label">PM10</div>
+          <div class="metric-value">${mv(r.pm10, 'μg/m³')}</div>
+        </div>
+        <div class="metric ${hasPms && r.hcho !== -1 ? '' : 'na'}">
+          <div class="metric-label">HCHO</div>
+          <div class="metric-value">${mv(r.hcho, 'μg/m³')}</div>
+        </div>
+
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// ---- Devices tab rendering ----
+function renderDevices() {
+  const tbody = document.getElementById('device-body');
+  tbody.innerHTML = devices.map(d => `
+    <tr>
+      <td class="uuid-cell">${d.uuid}</td>
+      <td>${d.location ?? '—'}</td>
+      <td><span class="dot ${d.online ? 'online' : 'offline'}"></span>${d.online ? 'Online' : 'Offline'}</td>
+      <td>${fmtTime(d.last_seen)}</td>
+      <td>${d.firmware_version ?? '—'}</td>
+      <td><button class="btn btn-sm" onclick="openEdit('${d.uuid}')">Edit</button></td>
+    </tr>
+  `).join('');
+}
+
+async function openEdit(uuid) {
+  const res = await fetch(`${API}/devices/${uuid}`);
+  const d   = await res.json();
+  editUuid  = uuid;
+  document.getElementById('edit-uuid-label').textContent = uuid;
+  document.getElementById('f-location').value = d.config?.location ?? '';
+  document.getElementById('f-cadence').value  = d.config?.cadence_s ?? 5;
+  document.getElementById('f-hb').value       = d.config?.heartbeat_interval_s ?? 30;
+  const as = d.config?.active_sensors ?? {};
+  document.getElementById('f-ens160').checked  = as.ens160  ?? true;
+  document.getElementById('f-scd40').checked   = as.scd40   ?? true;
+  document.getElementById('f-aht').checked     = as.aht     ?? true;
+  document.getElementById('f-pms5003').checked = as.pms5003 ?? true;
+  const sp = d.config?.sensor_params ?? {};
+  document.getElementById('f-alt').value        = sp.scd40_altitude_m   ?? 15;
+  document.getElementById('f-toff').value       = sp.temp_offset_c      ?? 0;
+  document.getElementById('f-enscomp').checked  = sp.ens160_comp_enable ?? true;
+  document.getElementById('edit-panel').style.display = 'block';
+  document.getElementById('edit-panel').scrollIntoView({behavior:'smooth'});
+}
+
+document.getElementById('edit-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (!editUuid) return;
+  const body = {
+    location:             document.getElementById('f-location').value,
+    cadence_s:            parseFloat(document.getElementById('f-cadence').value),
+    heartbeat_interval_s: parseInt(document.getElementById('f-hb').value),
+    active_sensors: {
+      ens160:  document.getElementById('f-ens160').checked,
+      scd40:   document.getElementById('f-scd40').checked,
+      aht:     document.getElementById('f-aht').checked,
+      pms5003: document.getElementById('f-pms5003').checked,
+    },
+    sensor_params: {
+      scd40_altitude_m:   parseInt(document.getElementById('f-alt').value),
+      temp_offset_c:      parseFloat(document.getElementById('f-toff').value),
+      ens160_comp_enable: document.getElementById('f-enscomp').checked,
+    },
+  };
+  await fetch(`${API}/devices/${editUuid}`, {
+    method: 'PUT', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(body),
+  });
+  document.getElementById('edit-panel').style.display = 'none';
+  editUuid = null;
+  fetchAll();
+});
+
+document.getElementById('btn-push').addEventListener('click', async () => {
+  if (!editUuid) return;
+  await fetch(`${API}/devices/${editUuid}/push`, {method:'POST'});
+  alert('Config pushed.');
+});
+
+document.getElementById('btn-cancel').addEventListener('click', () => {
+  document.getElementById('edit-panel').style.display = 'none';
+  editUuid = null;
+});
+
+async function loadDefaults() {
+  const res = await fetch(`${API}/config/defaults`);
+  const d   = await res.json();
+  const grid = document.getElementById('defaults-grid');
+  grid.innerHTML = Object.entries(d).map(([k,v]) => `
+    <div>
+      <label>${k}</label>
+      <input id="def-${k}" value="${v}">
+    </div>
+  `).join('');
+}
+
+document.getElementById('btn-save-defaults').addEventListener('click', async () => {
+  const inputs = document.querySelectorAll('#defaults-grid input');
+  const updates = {};
+  inputs.forEach(inp => {
+    const key = inp.id.replace('def-', '');
+    updates[key] = isNaN(inp.value) ? inp.value : Number(inp.value);
+  });
+  await fetch(`${API}/config/defaults`, {
+    method: 'PUT', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify(updates),
+  });
+  alert('Defaults saved.');
+});
+
+// Restore saved tab (default: overview)
+showTab(localStorage.getItem('activeTab') || 'overview');
+
+// Initial load
+fetchAll();
+loadDefaults();
+
+// Live reading updates via SSE
+const evtSource = new EventSource(`${API}/stream`);
+evtSource.onmessage = (e) => {
+  const { location, data } = JSON.parse(e.data);
+  readings[location] = data;
+  renderOverview();
+  const card = document.querySelector(`.reading-card[data-loc="${location}"]`);
+  if (card) {
+    card.classList.remove('flash-update');
+    void card.offsetWidth; // force reflow so animation restarts
+    card.classList.add('flash-update');
+  }
+};
+
+// Device status poll every 30 s (online/offline changes)
+setInterval(async () => {
+  const res = await fetch(`${API}/devices`);
+  devices = await res.json();
+  renderDevices();
+  renderOverview();
+  document.getElementById('status-bar').textContent =
+    `${devices.length} device(s) — ${new Date().toLocaleTimeString()}`;
+}, 30000);
+</script>
+</body>
+</html>

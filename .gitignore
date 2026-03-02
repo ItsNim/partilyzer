@@ -1,0 +1,38 @@
+# WiFi / secrets — copy credentials.defaults.example → credentials.defaults and fill in
+firmware/credentials.defaults
+
+# ESP-IDF build artifacts
+firmware/build/
+firmware/dependencies.lock
+firmware/managed_components/
+firmware/main/build/
+firmware/sdkconfig
+firmware/test/smoke/build/
+firmware/test/host_unit/build/
+firmware/test/smoke/coverage_html/
+firmware/test/smoke/coverage.info
+firmware/test/smoke/coverage_raw.info
+firmware/test/smoke/sdkconfig
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Management service runtime data
+management/data/
+
+# VS Code
+.vscode/
+
+# Swap files
+*.swp
+
+# Android build artifacts
+android/.gradle/
+android/.kotlin/
+android/app/build/
+android/build/
+android/local.properties
+*.apk
+*.aab
