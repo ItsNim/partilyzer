@@ -19,6 +19,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -61,38 +62,38 @@ class MqttRepository {
     fun connect(host: String) {
         Log.d(TAG, "connect() → $host:1883")
         client?.disconnect()
+
         val newClient = Mqtt3Client.builder()
             .identifier("partilyzer-android-${UUID.randomUUID()}")
             .serverHost(host)
             .serverPort(1883)
+            .automaticReconnect()
+                .initialDelay(3, TimeUnit.SECONDS)
+                .maxDelay(60, TimeUnit.SECONDS)
+                .applyAutomaticReconnect()
+            .addConnectedListener {
+                // Fires on every connect AND every automatic reconnect
+                Log.d(TAG, "Connected/reconnected — subscribing to $TOPIC")
+                client?.let { c ->
+                    c.subscribeWith()
+                        .topicFilter(TOPIC)
+                        .qos(MqttQos.AT_LEAST_ONCE)
+                        .callback { msg ->
+                            val topic   = msg.topic.toString()
+                            val payload = String(msg.payloadAsBytes, Charsets.UTF_8)
+                            Log.v(TAG, "msg: $topic  payload=${payload.take(80)}")
+                            scope.launch { route(topic, payload) }
+                        }
+                        .send()
+                }
+            }
             .buildAsync()
-        client = newClient
 
+        client = newClient
         newClient.connectWith()
             .cleanSession(true)
             .keepAlive(60)
             .send()
-            .whenComplete { _, throwable ->
-                if (throwable != null) {
-                    Log.e(TAG, "Connection failed: $throwable")
-                    return@whenComplete
-                }
-                Log.d(TAG, "Connected — subscribing to $TOPIC")
-                newClient.subscribeWith()
-                    .topicFilter(TOPIC)
-                    .qos(MqttQos.AT_LEAST_ONCE)
-                    .callback { msg ->
-                        val topic   = msg.topic.toString()
-                        val payload = String(msg.payloadAsBytes, Charsets.UTF_8)
-                        Log.v(TAG, "msg: $topic  payload=${payload.take(80)}")
-                        scope.launch { route(topic, payload) }
-                    }
-                    .send()
-                    .whenComplete { subAck, subErr ->
-                        if (subErr != null) Log.e(TAG, "Subscribe failed: $subErr")
-                        else Log.d(TAG, "Subscribed OK: $subAck")
-                    }
-            }
     }
 
     fun disconnect() {
